@@ -1,0 +1,2 @@
+skyfield>=1.48
+PyMySQL>=1.1

@@ -1,0 +1,50 @@
+# 지상국 3곳을 흉내 낸 MariaDB 노드 3대.
+# primary(대전)에만 쓰고, seoul·jeju replica는 읽기 전용으로 복제받는다.
+x-mariadb: &mariadb
+  image: mariadb:11.4
+  environment:
+    MARIADB_ROOT_PASSWORD: rootpw
+  healthcheck:
+    test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+    interval: 5s
+    timeout: 5s
+    retries: 20
+
+services:
+  primary:
+    <<: *mariadb
+    container_name: gs-primary
+    command: >
+      --server-id=1
+      --log-bin=mysql-bin
+      --binlog-format=ROW
+      --log-slave-updates=ON
+    ports: ["3311:3306"]
+    volumes: ["primary-data:/var/lib/mysql"]
+
+  replica-seoul:
+    <<: *mariadb
+    container_name: gs-replica-seoul
+    command: >
+      --server-id=2
+      --relay-log=relay-bin
+      --read-only=ON
+    ports: ["3312:3306"]
+    volumes: ["seoul-data:/var/lib/mysql"]
+    depends_on: { primary: { condition: service_healthy } }
+
+  replica-jeju:
+    <<: *mariadb
+    container_name: gs-replica-jeju
+    command: >
+      --server-id=3
+      --relay-log=relay-bin
+      --read-only=ON
+    ports: ["3313:3306"]
+    volumes: ["jeju-data:/var/lib/mysql"]
+    depends_on: { primary: { condition: service_healthy } }
+
+volumes:
+  primary-data:
+  seoul-data:
+  jeju-data:
