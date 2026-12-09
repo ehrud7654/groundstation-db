@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS tle (
 
 -- 지상국 위로 위성이 지나가는 시간(통과). 어떤 TLE로 계산했는지 남긴다.
 -- AOS: 신호 획득(최저 앙각 위로 올라옴), TCA: 최대 앙각, LOS: 신호 손실.
+-- aos_clipped/los_clipped: 계산 구간 경계에 걸려 잘린 통과(partial pass). 잘린 쪽 시각은 구간 경계다.
 CREATE TABLE IF NOT EXISTS pass (
   pass_id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   norad_id           INT UNSIGNED      NOT NULL,
@@ -50,9 +51,17 @@ CREATE TABLE IF NOT EXISTS pass (
   tca_utc            DATETIME          NOT NULL,
   los_utc            DATETIME          NOT NULL,
   max_elevation_deg  DECIMAL(4,1)      NOT NULL,
+  aos_clipped        BOOLEAN           NOT NULL DEFAULT FALSE,
+  los_clipped        BOOLEAN           NOT NULL DEFAULT FALSE,
+  pass_type          VARCHAR(13) AS (CASE
+                       WHEN aos_clipped AND los_clipped THEN 'PARTIAL_BOTH'
+                       WHEN aos_clipped THEN 'PARTIAL_START'
+                       WHEN los_clipped THEN 'PARTIAL_END'
+                       ELSE 'FULL' END) VIRTUAL,
   created_at         DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_pass (norad_id, station_id, aos_utc),
   KEY ix_pass_station_time (station_id, aos_utc),
+  KEY ix_pass_overlap (norad_id, station_id, los_utc),
   CONSTRAINT fk_pass_satellite FOREIGN KEY (norad_id)   REFERENCES satellite (norad_id),
   CONSTRAINT fk_pass_station   FOREIGN KEY (station_id) REFERENCES ground_station (station_id),
   CONSTRAINT fk_pass_tle       FOREIGN KEY (tle_id)     REFERENCES tle (tle_id),

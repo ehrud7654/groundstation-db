@@ -17,10 +17,12 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | 경로 | 역할 |
 |---|---|
 | `db/schema.sql` | ERD를 옮긴 DDL. 지상국·위성·TLE·통과 4개 테이블, 가상 지상국 3곳, 앱 계정 |
+| `db/migrations/` | 이미 만든 DB에 적용하는 변경 (001 잘린 통과 컬럼, 002 중복 통과 정리) |
 | `docker-compose.yml` | MariaDB 11.4 노드 3대 (포트 3311·3312·3313) |
 | `scripts/setup_replication.sh` | GTID 복제 구성 후 Primary에 스키마 적용 |
-| `app/ingest.py` | TLE 수집 → 위성·TLE·통과 적재 (재실행해도 결과 동일) |
-| `app/passes.py` | skyfield 이벤트를 AOS·TCA·LOS 통과로 묶음 |
+| `app/ingest.py` | TLE 수집 → 위성·TLE·통과 적재. 통과는 시간 겹침 기준 병합이라 재실행해도 중복 없음 |
+| `app/passes.py` | skyfield 이벤트를 AOS·TCA·LOS 통과로 묶음. 계산 구간에 잘린 통과도 보존하고 병합 규칙을 가짐 |
+| `docs/작업기록.md` | 날짜별 작업·발견한 문제·검증 수치 |
 | `app/check_consistency.py` | 사이트 간 정합성 검증. 불일치 시 종료 코드 1 |
 
 ## ERD
@@ -30,7 +32,9 @@ ground_station 1 ──< pass >── 1 satellite 1 ──< tle
                        └────────── N:1 ──────────┘ (pass.tle_id: 어떤 궤도 요소로 계산했는지)
 ```
 
-- `pass`의 자연키는 `(norad_id, station_id, aos_utc)` → 같은 통과가 두 번 들어가지 않는다.
+- `pass`의 `UNIQUE (norad_id, station_id, aos_utc)`는 마지막 방어선이다. AOS는 계산할 때마다 1초 안팎 흔들릴 수 있어서, 같은 통과인지는 **같은 위성·지상국에서 시간이 겹치는지**로 판단한다(`app/ingest.py` `upsert_passes`).
+- `ix_pass_overlap (norad_id, station_id, los_utc)` → 그 겹침 조회용.
+- `aos_clipped`·`los_clipped` → 계산 구간 경계에 걸려 잘린 통과. `pass_type`(FULL / PARTIAL_START / PARTIAL_END / PARTIAL_BOTH)은 두 값에서 계산되는 가상 컬럼.
 - `ix_pass_station_time (station_id, aos_utc)` → "이 지상국의 다음 통과" 조회용.
 
 ## 실행
@@ -40,6 +44,10 @@ docker compose up -d
 ./scripts/setup_replication.sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m app.ingest --group resource --hours 48 --limit 20
+# CelesTrak이 응답하지 않으면 DB에 저장된 최신 TLE로 다시 계산
+.venv/bin/python -m app.ingest --source db --hours 48
+# 계산 시작 시각을 정해 잘린 통과 시나리오 재현 (UTC)
+.venv/bin/python -m app.ingest --source db --start 2026-12-12T01:38:00 --hours 1
 .venv/bin/python -m app.check_consistency
 .venv/bin/python -m unittest discover -s tests -t .
 ```
@@ -47,13 +55,17 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## 설계 선택
 
 - **GTID 복제 + 시작 위치 지정**: 복제 계정은 binlog 없이 만들고, Primary의 현재 GTID 위치부터 복제를 시작한다. 컨테이너 초기화 이벤트를 Replica가 다시 실행하다 충돌하는 것을 막기 위해서다.
-- **upsert**: 같은 TLE를 다시 받아도 중복 행이 생기지 않는다. 복제 환경에서 재실행이 안전해야 하기 때문.
+- **upsert → 시간 겹침 병합 (12/10 변경)**: 처음에는 `ON DUPLICATE KEY UPDATE`로 재실행 안전성을 확보했다고 생각했지만, 실제로는 같은 TLE로도 AOS가 ±1초 달라져 454건 중 20건(4.4%)이 중복으로 쌓였다. 이제는 겹치는 통과를 `SELECT ... FOR UPDATE`로 잠그고 병합한다. 기존 중복은 `002` 마이그레이션으로 정리했다.
+- **잘린 통과(partial pass) 보존 (12/10 변경)**: 계산 구간 시작에 이미 떠 있거나 끝까지 지지 않은 통과를 버리지 않고 `aos_clipped`·`los_clipped`로 표시해 저장한다. 다음 실행에서 온전히 계산되면 FULL로 승격된다. 병합 규칙은 "잘리지 않은 쪽의 값이 더 정확하다" — 특히 잘린 계산의 최고점(TCA·최대 앙각)은 구간 경계일 수 있어 믿지 않는다. 위성 지상국 현직자의 트러블슈팅 글(통과가 항상 지평선에서 시작한다는 가정 때문에 Partial 패스에서 업링크가 켜지지 않던 버그)을 읽고, 이 코드도 같은 가정을 하고 있음을 발견해 바꿨다.
+- **적재 계정에 DELETE 권한 없음**: 적재는 INSERT·UPDATE만 한다. 데이터 정리는 마이그레이션으로, 관리자 계정이 명시적으로 실행한다.
+- **TLE 출처 선택·캐시**: CelesTrak 503·시간 초과를 겪었다. `--source db`로 저장된 TLE를 재사용하고, 받은 원문은 `data/`에 2시간 캐시한다.
 - **한 트랜잭션 적재**: 중간에 실패하면 롤백해 Replica에도 반쪽 데이터가 전달되지 않는다.
 - **정합성 검증은 스냅샷 안에서**: `START TRANSACTION WITH CONSISTENT SNAPSHOT`으로 행 수와 체크섬을 같은 시점 기준으로 읽는다.
 
 ## 진행 현황
 
 - [x] 스키마·복제·적재·정합성 검증 1차 구현, 통과 묶기 단위 테스트
+- [x] 잘린 통과 보존·병합, 중복 통과 원인 분석·정리 (단위 테스트 17개, 실제 DB 시나리오 확인) — `docs/작업기록.md` 12/10
 - [ ] 동시성: 두 운영자가 같은 통과를 동시에 예약할 때 이중 예약 막기
 - [ ] 장애 재현: Replica 데이터 임의 변경 → 검증 스크립트로 탐지 → 재동기화
 - [ ] 백업·복구: mariadb-dump / mariabackup, 복구 시간 측정
