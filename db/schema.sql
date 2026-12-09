@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS ground_station (
   longitude_deg     DECIMAL(9,6)  NOT NULL,
   altitude_m        DECIMAL(7,1)  NOT NULL DEFAULT 0,
   min_elevation_deg DECIMAL(4,1)  NOT NULL DEFAULT 10.0,
+  setup_margin_s    SMALLINT UNSIGNED NOT NULL DEFAULT 120,  -- 안테나 전환 여유(초)
   created_at        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_station_code (code),
   CONSTRAINT ck_station_lat CHECK (latitude_deg BETWEEN -90 AND 90),
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ground_station (
 CREATE TABLE IF NOT EXISTS satellite (
   norad_id    INT UNSIGNED PRIMARY KEY,
   name        VARCHAR(100) NOT NULL,
+  priority    TINYINT UNSIGNED NOT NULL DEFAULT 5,  -- 0이 가장 높음
   created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
@@ -66,6 +68,25 @@ CREATE TABLE IF NOT EXISTS pass (
   CONSTRAINT fk_pass_station   FOREIGN KEY (station_id) REFERENCES ground_station (station_id),
   CONSTRAINT fk_pass_tle       FOREIGN KEY (tle_id)     REFERENCES tle (tle_id),
   CONSTRAINT ck_pass_order CHECK (aos_utc <= tca_utc AND tca_utc <= los_utc)
+) ENGINE=InnoDB;
+
+-- 교신 스케줄: 같은 지상국에서 시간이 겹치는 예약은 app/schedule.py가 지상국 행 잠금으로 막는다.
+CREATE TABLE IF NOT EXISTS contact_schedule (
+  schedule_id  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  pass_id      BIGINT UNSIGNED   NOT NULL,
+  station_id   SMALLINT UNSIGNED NOT NULL,
+  norad_id     INT UNSIGNED      NOT NULL,
+  start_utc    DATETIME          NOT NULL,
+  end_utc      DATETIME          NOT NULL,
+  priority     TINYINT UNSIGNED  NOT NULL,
+  status       ENUM('PLANNED','DONE','FAILED','CANCELLED') NOT NULL DEFAULT 'PLANNED',
+  booked_by    VARCHAR(30)       NOT NULL,
+  created_at   DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_schedule_pass (pass_id),
+  KEY ix_schedule_station_time (station_id, start_utc, end_utc),
+  CONSTRAINT fk_schedule_pass    FOREIGN KEY (pass_id)    REFERENCES pass (pass_id),
+  CONSTRAINT fk_schedule_station FOREIGN KEY (station_id) REFERENCES ground_station (station_id),
+  CONSTRAINT ck_schedule_order CHECK (start_utc < end_utc)
 ) ENGINE=InnoDB;
 
 -- 가상 지상국 3곳 (도시 좌표만 사용)

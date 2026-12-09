@@ -17,19 +17,23 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | 경로 | 역할 |
 |---|---|
 | `db/schema.sql` | ERD를 옮긴 DDL. 지상국·위성·TLE·통과 4개 테이블, 가상 지상국 3곳, 앱 계정 |
-| `db/migrations/` | 이미 만든 DB에 적용하는 변경 (001 잘린 통과 컬럼, 002 중복 통과 정리) |
+| `db/migrations/` | 이미 만든 DB에 적용하는 변경 (001 잘린 통과 컬럼, 002 중복 통과 정리, 003 교신 스케줄) |
 | `docker-compose.yml` | MariaDB 11.4 노드 3대 (포트 3311·3312·3313) |
 | `scripts/setup_replication.sh` | GTID 복제 구성 후 Primary에 스키마 적용 |
 | `app/ingest.py` | TLE 수집 → 위성·TLE·통과 적재. 통과는 시간 겹침 기준 병합이라 재실행해도 중복 없음 |
 | `app/passes.py` | skyfield 이벤트를 AOS·TCA·LOS 통과로 묶음. 계산 구간에 잘린 통과도 보존하고 병합 규칙을 가짐 |
 | `docs/작업기록.md` | 날짜별 작업·발견한 문제·검증 수치 |
-| `app/check_consistency.py` | 사이트 간 정합성 검증. 불일치 시 종료 코드 1 |
+| `app/check_consistency.py` | 사이트 간 정합성 검증(모든 테이블의 행 수·내용 해시). 불일치 시 종료 코드 1 |
+| `app/schedule.py` | 교신 예약: 우선순위 스케줄러, 지상국 잠금으로 이중 예약 방지 |
+| `app/booking_race.py` | 두 세션 동시 예약 경쟁 재현 (잠금·격리수준별 비교) |
 
 ## ERD
 
 ```
 ground_station 1 ──< pass >── 1 satellite 1 ──< tle
-                       └────────── N:1 ──────────┘ (pass.tle_id: 어떤 궤도 요소로 계산했는지)
+      │                │ └──────── N:1 ──────────┘ (pass.tle_id: 어떤 궤도 요소로 계산했는지)
+      │                1
+      └──< contact_schedule (pass_id UNIQUE: 통과 하나에 예약 하나)
 ```
 
 - `pass`의 `UNIQUE (norad_id, station_id, aos_utc)`는 마지막 방어선이다. AOS는 계산할 때마다 1초 안팎 흔들릴 수 있어서, 같은 통과인지는 **같은 위성·지상국에서 시간이 겹치는지**로 판단한다(`app/ingest.py` `upsert_passes`).
@@ -48,6 +52,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m app.ingest --source db --hours 48
 # 계산 시작 시각을 정해 잘린 통과 시나리오 재현 (UTC)
 .venv/bin/python -m app.ingest --source db --start 2026-12-12T01:38:00 --hours 1
+.venv/bin/python -m app.schedule --from 2026-12-10T00:00:00 --hours 48   # 교신 예약
+.venv/bin/python -m app.booking_race --trials 3                           # 동시 예약 경쟁 재현
 .venv/bin/python -m app.check_consistency
 .venv/bin/python -m unittest discover -s tests -t .
 ```
@@ -59,15 +65,17 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **잘린 통과(partial pass) 보존 (12/10 변경)**: 계산 구간 시작에 이미 떠 있거나 끝까지 지지 않은 통과를 버리지 않고 `aos_clipped`·`los_clipped`로 표시해 저장한다. 다음 실행에서 온전히 계산되면 FULL로 승격된다. 병합 규칙은 "잘리지 않은 쪽의 값이 더 정확하다" — 특히 잘린 계산의 최고점(TCA·최대 앙각)은 구간 경계일 수 있어 믿지 않는다. 위성 지상국 현직자의 트러블슈팅 글(통과가 항상 지평선에서 시작한다는 가정 때문에 Partial 패스에서 업링크가 켜지지 않던 버그)을 읽고, 이 코드도 같은 가정을 하고 있음을 발견해 바꿨다.
 - **적재 계정에 DELETE 권한 없음**: 적재는 INSERT·UPDATE만 한다. 데이터 정리는 마이그레이션으로, 관리자 계정이 명시적으로 실행한다.
 - **TLE 출처 선택·캐시**: CelesTrak 503·시간 초과를 겪었다. `--source db`로 저장된 TLE를 재사용하고, 받은 원문은 `data/`에 2시간 캐시한다.
+- **교신 예약은 지상국 행 잠금으로 직렬화 (12/10)**: 시간이 겹치는 다른 통과는 UNIQUE로 막을 수 없어 `ground_station` 행을 `FOR UPDATE`로 잠근 뒤 겹침을 확인한다. 잠금 전에 일반 SELECT를 하면 REPEATABLE READ 스냅샷 때문에 잠가도 이중 예약이 난다는 것을 `booking_race`로 재현했다(3/3 발생 → 규칙 적용 후 0/3).
+- **정합성 비교는 내용 해시로 (12/10)**: 가상 컬럼이 있는 테이블에서 `CHECKSUM TABLE`이 데이터가 같아도 노드마다 달라지는 오탐을 냈다. 저장 컬럼의 CRC32 BIT_XOR로 바꾸고, Replica 행을 일부러 바꿔 탐지되는지 음성 시험했다.
 - **한 트랜잭션 적재**: 중간에 실패하면 롤백해 Replica에도 반쪽 데이터가 전달되지 않는다.
-- **정합성 검증은 스냅샷 안에서**: `START TRANSACTION WITH CONSISTENT SNAPSHOT`으로 행 수와 체크섬을 같은 시점 기준으로 읽는다.
+- **정합성 검증은 스냅샷 안에서**: `START TRANSACTION WITH CONSISTENT SNAPSHOT`으로 행 수와 내용 해시를 같은 시점 기준으로 읽는다.
 
 ## 진행 현황
 
 - [x] 스키마·복제·적재·정합성 검증 1차 구현, 통과 묶기 단위 테스트
-- [x] 잘린 통과 보존·병합, 중복 통과 원인 분석·정리 (단위 테스트 17개, 실제 DB 시나리오 확인) — `docs/작업기록.md` 12/10
-- [ ] 동시성: 두 운영자가 같은 통과를 동시에 예약할 때 이중 예약 막기
-- [ ] 장애 재현: Replica 데이터 임의 변경 → 검증 스크립트로 탐지 → 재동기화
+- [x] 잘린 통과 보존·병합, 중복 통과 원인 분석·정리 (실제 DB 시나리오 확인) — `docs/작업기록.md` 12/10
+- [x] 동시성: 교신 스케줄·우선순위 배정, 동시 예약 경쟁 재현과 해결 — `docs/작업기록.md` 12/10 (2)
+- [ ] 장애 재현: Replica 데이터 임의 변경 → 검증 스크립트로 탐지 → 재동기화 (탐지까지는 12/10 음성 시험으로 확인, 재동기화 절차는 남음)
 - [ ] 백업·복구: mariadb-dump / mariabackup, 복구 시간 측정
 - [ ] 성능: 통과 수만 건에서 EXPLAIN 전후 비교
 - [ ] MSSQL에 같은 스키마 이식
