@@ -23,6 +23,7 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | `app/ingest.py` | TLE 수집 → 위성·TLE·통과 적재. 통과는 시간 겹침 기준 병합이라 재실행해도 중복 없음 |
 | `app/passes.py` | skyfield 이벤트를 AOS·TCA·LOS 통과로 묶음. 계산 구간에 잘린 통과도 보존하고 병합 규칙을 가짐 |
 | `docs/작업기록.md` | 날짜별 작업·발견한 문제·검증 수치 |
+| `docs/학습가이드.md` | 이 프로젝트로 DB·DBA를 처음부터 공부하는 모듈 0~10 (Claude Code에서는 `/study`, `/quiz`) |
 | `app/check_consistency.py` | 사이트 간 정합성 검증(모든 테이블의 행 수·내용 해시). 불일치 시 종료 코드 1 |
 | `app/schedule.py` | 교신 예약: 우선순위 스케줄러, 지상국 잠금으로 이중 예약 방지 |
 | `app/booking_race.py` | 두 세션 동시 예약 경쟁 재현 (잠금·격리수준별 비교) |
