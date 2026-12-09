@@ -1,0 +1,53 @@
+
+==================== A-0 시작 상태
+결과: 일치
+
+==================== A-1 서울 Replica 정지 (사이트 장애)
+stopped
+
+==================== A-2 정지 중 Primary에 대량 쓰기: 텔레메트리 재생성(두 테이블 61만 행) + 교신 상태 변경
+통과 711건 → 테이블마다 305,668행 (10.4초)
+밀린 변경: GTID 0-1-661 → 0-1-727, binlog 54 MiB
+정지 중 검사:
+replica-seoul   DOWN 접속 불가: Can't connect to MySQL server on '127.0.0.1' ([Errno 61] Connection refused)
+replica-jeju    OK  {'io': 'Yes', 'sql': 'Yes', 'lag_s': 0, 'error': ''}
+결과: 불일치 발견
+
+==================== A-3 서울 재기동 → 따라잡기 측정
+컨테이너 healthy까지 5.6초
+              Slave_IO_Running: Yes
+             Slave_SQL_Running: Yes
+         Seconds_Behind_Master: 0
+                 Last_IO_Errno: 0
+                 Last_IO_Error: 
+재기동 후 0-1-727 까지 따라잡기: 0.3초
+결과: 일치
+
+==================== B-1 서울 다시 정지 → 그 사이 Primary 쓰기 → binlog 회전 후 지우기(PURGE)
+PURGE 성공 (2번째 시도)
+남은 binlog:
+mysql-bin.000006	385
+
+==================== B-2 서울 재기동 → 필요한 binlog가 없어 따라잡기 실패
+              Slave_IO_Running: No
+             Slave_SQL_Running: Yes
+         Seconds_Behind_Master: NULL
+                 Last_IO_Errno: 1236
+                 Last_IO_Error: Got fatal error 1236 from master when reading data from binary log: 'Could not find GTID state requested by slave in any binlog files. Probably the slave state is too old and required binlog files have been purged.'
+(서울의 groundstation 데이터는 정지 전 상태에 머물러 있다)
+
+==================== B-3 탐지: check_consistency
+replica-seoul   BAD {'io': 'No', 'sql': 'Yes', 'lag_s': None, 'error': "Got fatal error 1236 from master when reading data from binary log: 'Could not find GTID state requested by slave in any binlog files. Probably the slave state is too old and required binlog files have been purged.'"}
+결과: 불일치 발견
+
+==================== B-4 복구: 덤프로 서울 Replica 재구축
+[1/4] replica-seoul 복제 정지
+[2/4] 덤프  31M  0.4초  gtid_slave_pos='0-1-728'
+[3/4] 적재 2.6초
+[4/4] 복제 재시작, Primary 위치 0-1-728 까지 따라옴. 전체 3.2초
+              Slave_IO_Running: Yes
+             Slave_SQL_Running: Yes
+         Seconds_Behind_Master: 0
+                 Last_IO_Errno: 0
+                 Last_IO_Error: 
+결과: 일치

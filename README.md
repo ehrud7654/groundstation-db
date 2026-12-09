@@ -26,6 +26,9 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | `app/check_consistency.py` | 사이트 간 정합성 검증(모든 테이블의 행 수·내용 해시). 불일치 시 종료 코드 1 |
 | `app/schedule.py` | 교신 예약: 우선순위 스케줄러, 지상국 잠금으로 이중 예약 방지 |
 | `app/booking_race.py` | 두 세션 동시 예약 경쟁 재현 (잠금·격리수준별 비교) |
+| `app/repair.py` | Replica와 Primary를 기본키 단위로 비교(missing/extra/changed), `--apply`로 Primary 값 복구 |
+| `scripts/rebuild_replica.sh` | 덤프(GTID 위치 포함)로 Replica 재구축 |
+| `scripts/fault_drift.sh`, `scripts/fault_outage.sh` | 장애 재현 ① 데이터 어긋남, ② 사이트 정지·binlog 유실 (로그: `docs/runs/`) |
 | `app/telemetry_gen.py` | 통과마다 1초 간격 가상 텔레메트리 생성, 일 단위 파티션 재구성 |
 | `app/retention_bench.py` | 하루치 삭제: DELETE vs DROP PARTITION (시간·binlog·복제 따라잡기), 파티션 프루닝 EXPLAIN |
 
@@ -61,6 +64,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m app.telemetry_gen --reset                            # 가상 텔레메트리 (관리자 계정)
 .venv/bin/python -m app.retention_bench                                   # DELETE vs DROP PARTITION
 .venv/bin/python -m app.check_consistency
+./scripts/fault_drift.sh                                                  # 장애 재현 ①
+./scripts/fault_outage.sh                                                 # 장애 재현 ②
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
@@ -74,6 +79,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **교신 예약은 지상국 행 잠금으로 직렬화 (12/10)**: 시간이 겹치는 다른 통과는 UNIQUE로 막을 수 없어 `ground_station` 행을 `FOR UPDATE`로 잠근 뒤 겹침을 확인한다. 잠금 전에 일반 SELECT를 하면 REPEATABLE READ 스냅샷 때문에 잠가도 이중 예약이 난다는 것을 `booking_race`로 재현했다(3/3 발생 → 규칙 적용 후 0/3).
 - **정합성 비교는 내용 해시로 (12/10)**: 가상 컬럼이 있는 테이블에서 `CHECKSUM TABLE`이 데이터가 같아도 노드마다 달라지는 오탐을 냈다. 저장 컬럼의 CRC32 BIT_XOR로 바꾸고, Replica 행을 일부러 바꿔 탐지되는지 음성 시험했다.
 - **텔레메트리는 일 단위 파티션, 보존 정리는 DROP PARTITION (12/10)**: 하루치(69,370행) 삭제에서 DELETE는 ROW binlog 2,020,079 B를 만들고 Replica가 0.19~0.25초 뒤 따라왔지만, DROP PARTITION은 164 B·0.02초였다(3회 같은 경향). 하루치 조회는 파티션 1개만 읽어 22.4 ms vs 42.9 ms. 대가로 외래키를 못 쓰고, 모든 PK·UNIQUE에 `ts_utc`가 들어가야 하며, 다음 날 파티션을 미리 만들어 두는 운영 작업이 생긴다.
+- **장애 대응 도구는 장애 중에도 동작해야 (12/10)**: 노드가 꺼지면 검사 도구가 트레이스백으로 죽던 것을 `DOWN`으로 보고하도록 고쳤다. Replica 어긋남은 오류 이벤트를 건너뛰지 않고 행 단위로 Primary 값에 맞춘 뒤 복제를 재시작한다. binlog가 이미 사라졌으면 덤프로 재구축한다.
 - **한 트랜잭션 적재**: 중간에 실패하면 롤백해 Replica에도 반쪽 데이터가 전달되지 않는다.
 - **정합성 검증은 스냅샷 안에서**: `START TRANSACTION WITH CONSISTENT SNAPSHOT`으로 행 수와 내용 해시를 같은 시점 기준으로 읽는다.
 
@@ -82,7 +88,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - [x] 스키마·복제·적재·정합성 검증 1차 구현, 통과 묶기 단위 테스트
 - [x] 잘린 통과 보존·병합, 중복 통과 원인 분석·정리 (실제 DB 시나리오 확인) — `docs/작업기록.md` 12/10
 - [x] 동시성: 교신 스케줄·우선순위 배정, 동시 예약 경쟁 재현과 해결 — `docs/작업기록.md` 12/10 (2)
-- [ ] 장애 재현: Replica 데이터 임의 변경 → 검증 스크립트로 탐지 → 재동기화 (탐지까지는 12/10 음성 시험으로 확인, 재동기화 절차는 남음)
+- [x] 장애 재현 ①: Replica 어긋남 탐지·행 단위 복구, 어긋남으로 인한 복제 정지(1032) 복구 — `docs/작업기록.md` 12/10 (4)
+- [x] 장애 재현 ②: 사이트 정지 중 적재 후 따라잡기, binlog 유실(1236) → 덤프 재구축
 - [x] 텔레메트리 시간 파티셔닝과 보존 정리 실험 — `docs/작업기록.md` 12/10 (3)
 - [ ] 백업·복구: mariadb-dump / mariabackup, 복구 시간 측정
 - [ ] 성능: 통과 수만 건에서 EXPLAIN 전후 비교

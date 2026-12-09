@@ -1,0 +1,75 @@
+
+==================== A-0 시작 상태
+결과: 일치
+
+==================== A-1 제주 Replica에서 직접 값 바꾸기 (운영자 실수·수동 수정 흉내)
+복제 상태는 여전히 정상:
+              Slave_IO_Running: Yes
+             Slave_SQL_Running: Yes
+                Last_SQL_Errno: 0
+                Last_SQL_Error: 
+                   Gtid_IO_Pos: 0-1-728
+
+==================== A-2 탐지: check_consistency
+pass              primary=(711, 224459835) | replica-seoul=(711, 224459835) | replica-jeju=(711, 4013658916) <-- 불일치
+satellite         primary=(20, 1601614125) | replica-seoul=(20, 1601614125) | replica-jeju=(20, 1847616014) <-- 불일치
+telemetry_plain   primary=(305668, 1968999309) | replica-seoul=(305668, 1968999309) | replica-jeju=(305667, 1634109982) <-- 불일치
+결과: 불일치 발견
+종료 코드: 1
+
+==================== A-3 위치 찾기: repair (diff만)
+contact_schedule  같음
+ground_station    같음
+pass              missing 0, extra 0, changed 1  (기본키 pass_id)
+  changed: [(5,)]
+satellite         missing 0, extra 0, changed 1  (기본키 norad_id)
+  changed: [(22490,)]
+telemetry         같음
+telemetry_plain   missing 1, extra 0, changed 0  (기본키 norad_id, station_id, ts_utc)
+  missing: [(22490, 3, datetime.datetime(2026, 12, 8, 8, 24, 31))]
+tle               같음
+합계: 다른 행 3개
+
+==================== A-4 복구: repair --apply
+  → replica-jeju에 1행 복구
+  → replica-jeju에 1행 복구
+  → replica-jeju에 1행 복구
+합계: 다른 행 3개 (복구함)
+결과: 일치
+
+==================== B-1 제주 Replica에서 예약 행 하나 삭제 (schedule_id=19)
+
+==================== B-2 Primary가 그 행을 수정 (교신 완료 처리) + 다른 쓰기 하나 더
+제주 복제 상태:
+              Slave_IO_Running: Yes
+             Slave_SQL_Running: No
+                Last_SQL_Errno: 1032
+                Last_SQL_Error: Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000006, end_log_pos 0
+                   Gtid_IO_Pos: 0-1-729
+서울 복제 상태(정상이어야 함):
+             Slave_SQL_Running: Yes
+                Last_SQL_Errno: 0
+
+==================== B-3 탐지: check_consistency (제주 SQL 스레드 BAD)
+replica-jeju    BAD {'io': 'Yes', 'sql': 'No', 'lag_s': None, 'error': "Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000006, end_log_pos 0"}
+contact_schedule  primary=(199, 3173559438) | replica-seoul=(199, 3173559438) | replica-jeju=(198, 3558661765) <-- 불일치
+ground_station    primary=(3, 3626696516) | replica-seoul=(3, 3626696516) | replica-jeju=(3, 3626696516)
+
+==================== B-4 원인 행 찾기: repair (diff만, 복제가 멈춰 기다림 시간초과 경고가 정상)
+주의: replica-jeju가 3초 안에 0-1-729까지 오지 못했다 (복제가 멈췄을 수 있음)
+contact_schedule  missing 1, extra 0, changed 0  (기본키 schedule_id)
+  missing: [(19,)]
+합계: 다른 행 1개
+
+==================== B-5 복구: 빠진 행을 Primary 값으로 채운 뒤 복제 재시작
+  → replica-jeju에 1행 복구
+합계: 다른 행 1개 (복구함)
+              Slave_IO_Running: Yes
+             Slave_SQL_Running: Yes
+                Last_SQL_Errno: 0
+                Last_SQL_Error: 
+                   Gtid_IO_Pos: 0-1-729
+결과: 일치
+
+==================== B-6 정리: 예약 상태 되돌리기(Primary에서, 복제로 전파)
+결과: 일치

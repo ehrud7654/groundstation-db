@@ -13,6 +13,8 @@
 import os
 import sys
 
+import pymysql
+
 from app.db import NODES, connect
 
 ROOT = {"user": "root", "password": os.getenv("GS_ROOT_PASSWORD", "rootpw")}
@@ -31,7 +33,8 @@ def replica_status(node):
                 "io": status["Slave_IO_Running"],
                 "sql": status["Slave_SQL_Running"],
                 "lag_s": status["Seconds_Behind_Master"],
-                "error": status["Last_Error"],
+                # IO 스레드 오류(예: 1236 binlog 없음)와 SQL 스레드 오류(예: 1032 행 없음)를 모두 본다
+                "error": status["Last_IO_Error"] or status["Last_SQL_Error"],
             }
     finally:
         conn.close()
@@ -85,8 +88,16 @@ def main():
     replicas = [n for n in NODES if n != "primary"]
 
     print("== 복제 상태")
+    reachable = []
     for node in replicas:
-        st = replica_status(node)
+        try:
+            st = replica_status(node)
+        except pymysql.err.OperationalError as e:
+            # 노드가 꺼져 있어도 검사 도구가 죽지 않고 "접속 불가"로 보고해야 한다 (12/10 장애 재현에서 발견)
+            ok = False
+            print(f"{node:15} DOWN 접속 불가: {e.args[1] if len(e.args) > 1 else e}")
+            continue
+        reachable.append(node)
         healthy = st is not None and st["io"] == "Yes" and st["sql"] == "Yes"
         ok &= healthy
         print(f"{node:15} {'OK ' if healthy else 'BAD'} {st}")
@@ -94,7 +105,7 @@ def main():
     print("== 테이블 비교 (행 수, 내용 해시)")
     tables = list_tables()
     base = table_fingerprint("primary", tables)
-    others = {n: table_fingerprint(n, tables) for n in replicas}
+    others = {n: table_fingerprint(n, tables) for n in reachable}
     for table in tables:
         line = f"{table:17} primary={base[table]}"
         for node, fp in others.items():
