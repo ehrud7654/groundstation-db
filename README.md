@@ -17,7 +17,7 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | 경로 | 역할 |
 |---|---|
 | `db/schema.sql` | ERD를 옮긴 DDL. 지상국·위성·TLE·통과 4개 테이블, 가상 지상국 3곳, 앱 계정 |
-| `db/migrations/` | 이미 만든 DB에 적용하는 변경 (001 잘린 통과 컬럼, 002 중복 통과 정리, 003 교신 스케줄) |
+| `db/migrations/` | 이미 만든 DB에 적용하는 변경 (001 잘린 통과 컬럼, 002 중복 통과 정리, 003 교신 스케줄, 004 텔레메트리 파티션) |
 | `docker-compose.yml` | MariaDB 11.4 노드 3대 (포트 3311·3312·3313) |
 | `scripts/setup_replication.sh` | GTID 복제 구성 후 Primary에 스키마 적용 |
 | `app/ingest.py` | TLE 수집 → 위성·TLE·통과 적재. 통과는 시간 겹침 기준 병합이라 재실행해도 중복 없음 |
@@ -26,6 +26,8 @@ CelesTrak TLE ──> app/ingest.py ──> [Primary: DJN] ──binlog(GTID)─
 | `app/check_consistency.py` | 사이트 간 정합성 검증(모든 테이블의 행 수·내용 해시). 불일치 시 종료 코드 1 |
 | `app/schedule.py` | 교신 예약: 우선순위 스케줄러, 지상국 잠금으로 이중 예약 방지 |
 | `app/booking_race.py` | 두 세션 동시 예약 경쟁 재현 (잠금·격리수준별 비교) |
+| `app/telemetry_gen.py` | 통과마다 1초 간격 가상 텔레메트리 생성, 일 단위 파티션 재구성 |
+| `app/retention_bench.py` | 하루치 삭제: DELETE vs DROP PARTITION (시간·binlog·복제 따라잡기), 파티션 프루닝 EXPLAIN |
 
 ## ERD
 
@@ -34,6 +36,8 @@ ground_station 1 ──< pass >── 1 satellite 1 ──< tle
       │                │ └──────── N:1 ──────────┘ (pass.tle_id: 어떤 궤도 요소로 계산했는지)
       │                1
       └──< contact_schedule (pass_id UNIQUE: 통과 하나에 예약 하나)
+
+telemetry (일 단위 RANGE 파티션, FK 없음) / telemetry_plain (같은 구조, 파티션 없음 — 비교용)
 ```
 
 - `pass`의 `UNIQUE (norad_id, station_id, aos_utc)`는 마지막 방어선이다. AOS는 계산할 때마다 1초 안팎 흔들릴 수 있어서, 같은 통과인지는 **같은 위성·지상국에서 시간이 겹치는지**로 판단한다(`app/ingest.py` `upsert_passes`).
@@ -54,6 +58,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m app.ingest --source db --start 2026-12-12T01:38:00 --hours 1
 .venv/bin/python -m app.schedule --from 2026-12-10T00:00:00 --hours 48   # 교신 예약
 .venv/bin/python -m app.booking_race --trials 3                           # 동시 예약 경쟁 재현
+.venv/bin/python -m app.telemetry_gen --reset                            # 가상 텔레메트리 (관리자 계정)
+.venv/bin/python -m app.retention_bench                                   # DELETE vs DROP PARTITION
 .venv/bin/python -m app.check_consistency
 .venv/bin/python -m unittest discover -s tests -t .
 ```
@@ -67,6 +73,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **TLE 출처 선택·캐시**: CelesTrak 503·시간 초과를 겪었다. `--source db`로 저장된 TLE를 재사용하고, 받은 원문은 `data/`에 2시간 캐시한다.
 - **교신 예약은 지상국 행 잠금으로 직렬화 (12/10)**: 시간이 겹치는 다른 통과는 UNIQUE로 막을 수 없어 `ground_station` 행을 `FOR UPDATE`로 잠근 뒤 겹침을 확인한다. 잠금 전에 일반 SELECT를 하면 REPEATABLE READ 스냅샷 때문에 잠가도 이중 예약이 난다는 것을 `booking_race`로 재현했다(3/3 발생 → 규칙 적용 후 0/3).
 - **정합성 비교는 내용 해시로 (12/10)**: 가상 컬럼이 있는 테이블에서 `CHECKSUM TABLE`이 데이터가 같아도 노드마다 달라지는 오탐을 냈다. 저장 컬럼의 CRC32 BIT_XOR로 바꾸고, Replica 행을 일부러 바꿔 탐지되는지 음성 시험했다.
+- **텔레메트리는 일 단위 파티션, 보존 정리는 DROP PARTITION (12/10)**: 하루치(69,370행) 삭제에서 DELETE는 ROW binlog 2,020,079 B를 만들고 Replica가 0.19~0.25초 뒤 따라왔지만, DROP PARTITION은 164 B·0.02초였다(3회 같은 경향). 하루치 조회는 파티션 1개만 읽어 22.4 ms vs 42.9 ms. 대가로 외래키를 못 쓰고, 모든 PK·UNIQUE에 `ts_utc`가 들어가야 하며, 다음 날 파티션을 미리 만들어 두는 운영 작업이 생긴다.
 - **한 트랜잭션 적재**: 중간에 실패하면 롤백해 Replica에도 반쪽 데이터가 전달되지 않는다.
 - **정합성 검증은 스냅샷 안에서**: `START TRANSACTION WITH CONSISTENT SNAPSHOT`으로 행 수와 내용 해시를 같은 시점 기준으로 읽는다.
 
@@ -76,6 +83,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - [x] 잘린 통과 보존·병합, 중복 통과 원인 분석·정리 (실제 DB 시나리오 확인) — `docs/작업기록.md` 12/10
 - [x] 동시성: 교신 스케줄·우선순위 배정, 동시 예약 경쟁 재현과 해결 — `docs/작업기록.md` 12/10 (2)
 - [ ] 장애 재현: Replica 데이터 임의 변경 → 검증 스크립트로 탐지 → 재동기화 (탐지까지는 12/10 음성 시험으로 확인, 재동기화 절차는 남음)
+- [x] 텔레메트리 시간 파티셔닝과 보존 정리 실험 — `docs/작업기록.md` 12/10 (3)
 - [ ] 백업·복구: mariadb-dump / mariabackup, 복구 시간 측정
 - [ ] 성능: 통과 수만 건에서 EXPLAIN 전후 비교
 - [ ] MSSQL에 같은 스키마 이식

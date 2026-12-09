@@ -89,6 +89,40 @@ CREATE TABLE IF NOT EXISTS contact_schedule (
   CONSTRAINT ck_schedule_order CHECK (start_utc < end_utc)
 ) ENGINE=InnoDB;
 
+-- 텔레메트리: telemetry는 일 단위 파티션(보존 기간 지난 날은 DROP PARTITION), telemetry_plain은 비교 실험용.
+-- 파티션 테이블은 외래키를 가질 수 없어 FK를 두지 않는다. 자세한 이유는 db/migrations/004_telemetry.sql.
+CREATE TABLE IF NOT EXISTS telemetry (
+  norad_id    INT UNSIGNED      NOT NULL,
+  station_id  SMALLINT UNSIGNED NOT NULL,
+  ts_utc      DATETIME          NOT NULL,
+  pass_id     BIGINT UNSIGNED   NOT NULL,
+  voltage_v   DECIMAL(5,2)      NOT NULL,
+  temp_c      DECIMAL(5,1)      NOT NULL,
+  rssi_dbm    DECIMAL(5,1)      NOT NULL,
+  PRIMARY KEY (norad_id, station_id, ts_utc),
+  KEY ix_telemetry_ts (ts_utc)
+) ENGINE=InnoDB
+PARTITION BY RANGE (TO_DAYS(ts_utc)) (
+  PARTITION p20261208 VALUES LESS THAN (TO_DAYS('2026-12-09')),
+  PARTITION p20261209 VALUES LESS THAN (TO_DAYS('2026-12-10')),
+  PARTITION p20261210 VALUES LESS THAN (TO_DAYS('2026-12-11')),
+  PARTITION p20261211 VALUES LESS THAN (TO_DAYS('2026-12-12')),
+  PARTITION p20261212 VALUES LESS THAN (TO_DAYS('2026-12-13')),
+  PARTITION pmax      VALUES LESS THAN MAXVALUE
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_plain (
+  norad_id    INT UNSIGNED      NOT NULL,
+  station_id  SMALLINT UNSIGNED NOT NULL,
+  ts_utc      DATETIME          NOT NULL,
+  pass_id     BIGINT UNSIGNED   NOT NULL,
+  voltage_v   DECIMAL(5,2)      NOT NULL,
+  temp_c      DECIMAL(5,1)      NOT NULL,
+  rssi_dbm    DECIMAL(5,1)      NOT NULL,
+  PRIMARY KEY (norad_id, station_id, ts_utc),
+  KEY ix_telemetry_plain_ts (ts_utc)
+) ENGINE=InnoDB;
+
 -- 가상 지상국 3곳 (도시 좌표만 사용)
 INSERT INTO ground_station (code, name, latitude_deg, longitude_deg, altitude_m, min_elevation_deg) VALUES
   ('DJN', 'Virtual Site Daejeon', 36.350400, 127.384500, 60.0, 10.0),
