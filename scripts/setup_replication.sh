@@ -16,10 +16,12 @@ sql() { # sql <container> <query>
   docker exec -i "$1" mariadb -uroot -p"$ROOT_PW" -N -e "$2"
 }
 
-echo "[1/4] Primary에 복제 계정 생성"
-sql gs-primary "SET sql_log_bin=0;
-  CREATE USER IF NOT EXISTS '$REPL_USER'@'%' IDENTIFIED BY '$REPL_PW';
-  GRANT REPLICATION SLAVE ON *.* TO '$REPL_USER'@'%';"
+echo "[1/4] 모든 노드에 복제 계정 생성 (Replica에도: 승격되면 다른 노드가 이 계정으로 접속한다)"
+for node in gs-primary gs-replica-seoul gs-replica-jeju; do
+  sql "$node" "SET sql_log_bin=0;
+    CREATE USER IF NOT EXISTS '$REPL_USER'@'%' IDENTIFIED BY '$REPL_PW';
+    GRANT REPLICATION SLAVE ON *.* TO '$REPL_USER'@'%';"
+done
 
 GTID_POS=$(sql gs-primary "SELECT @@gtid_binlog_pos;")
 echo "[2/4] Primary GTID 위치: '${GTID_POS}'"

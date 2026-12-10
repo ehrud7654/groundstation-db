@@ -25,8 +25,9 @@ docker exec gs-primary mariadb-dump -uroot -prootpw --single-transaction --gtid 
 t1=$(now)
 echo "[2/4] 덤프 $(du -h "$DUMP" | cut -f1)  $(elapsed $t0 $t1)초  $(grep -o "gtid_slave_pos='[^']*'" "$DUMP")"
 
-docker exec -i "$C" mariadb -uroot -prootpw -e "DROP DATABASE IF EXISTS groundstation;"
-docker exec -i "$C" mariadb -uroot -prootpw < "$DUMP"
+# Replica도 binlog를 쓰므로 지우기·적재는 sql_log_bin=0으로: Replica 자신의 GTID가 생기지 않게 한다
+{ echo "SET sql_log_bin=0; DROP DATABASE IF EXISTS groundstation;"; cat "$DUMP"; } \
+  | docker exec -i "$C" mariadb -uroot -prootpw
 t2=$(now)
 echo "[3/4] 적재 $(elapsed $t1 $t2)초"
 

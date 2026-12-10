@@ -8,7 +8,7 @@
              Slave_SQL_Running: Yes
                 Last_SQL_Errno: 0
                 Last_SQL_Error: 
-                   Gtid_IO_Pos: 0-1-728
+                   Gtid_IO_Pos: 0-1-797
 
 ==================== A-2 탐지: check_consistency
 pass              primary=(711, 224459835) | replica-seoul=(711, 224459835) | replica-jeju=(711, 4013658916) <-- 불일치
@@ -44,19 +44,19 @@ tle               같음
               Slave_IO_Running: Yes
              Slave_SQL_Running: No
                 Last_SQL_Errno: 1032
-                Last_SQL_Error: Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000006, end_log_pos 0
-                   Gtid_IO_Pos: 0-1-729
+                Last_SQL_Error: Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000001, end_log_pos 0
+                   Gtid_IO_Pos: 0-1-798
 서울 복제 상태(정상이어야 함):
              Slave_SQL_Running: Yes
                 Last_SQL_Errno: 0
 
 ==================== B-3 탐지: check_consistency (제주 SQL 스레드 BAD)
-replica-jeju    BAD {'io': 'Yes', 'sql': 'No', 'lag_s': None, 'error': "Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000006, end_log_pos 0"}
+replica-jeju    BAD {'io': 'Yes', 'sql': 'No', 'lag_s': None, 'error': "Could not execute Update_rows_v1 event on table groundstation.contact_schedule; Can't find record in 'contact_schedule', Error_code: 1032; handler error HA_ERR_KEY_NOT_FOUND; the event's master log mysql-bin.000001, end_log_pos 0"}
 contact_schedule  primary=(199, 3173559438) | replica-seoul=(199, 3173559438) | replica-jeju=(198, 3558661765) <-- 불일치
 ground_station    primary=(3, 3626696516) | replica-seoul=(3, 3626696516) | replica-jeju=(3, 3626696516)
 
 ==================== B-4 원인 행 찾기: repair (diff만, 복제가 멈춰 기다림 시간초과 경고가 정상)
-주의: replica-jeju가 3초 안에 0-1-729까지 오지 못했다 (복제가 멈췄을 수 있음)
+주의: replica-jeju가 3초 안에 0-1-798까지 오지 못했다 (복제가 멈췄을 수 있음)
 contact_schedule  missing 1, extra 0, changed 0  (기본키 schedule_id)
   missing: [(19,)]
 합계: 다른 행 1개
@@ -68,7 +68,7 @@ contact_schedule  missing 1, extra 0, changed 0  (기본키 schedule_id)
              Slave_SQL_Running: Yes
                 Last_SQL_Errno: 0
                 Last_SQL_Error: 
-                   Gtid_IO_Pos: 0-1-729
+                   Gtid_IO_Pos: 0-1-798
 결과: 일치
 
 ==================== B-6 정리: 예약 상태 되돌리기(Primary에서, 복제로 전파)

@@ -8,7 +8,9 @@ cd "$(dirname "$0")/.."
 export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
 PY=.venv/bin/python
 P() { docker exec -i gs-primary mariadb -uroot -prootpw groundstation -e "$1"; }
-J() { docker exec -i gs-replica-jeju mariadb -uroot -prootpw groundstation -e "$1"; }
+# 제주 변조는 sql_log_bin=0으로: Replica도 binlog를 쓰게 된 뒤(12/10 (5)) 그냥 쓰면 제주 binlog에
+# Primary에 없는 GTID가 남아 이후 장애 전환 훈련을 방해한다. 이 재현은 "데이터 어긋남"만 본다.
+J() { docker exec -i gs-replica-jeju mariadb -uroot -prootpw groundstation -e "SET sql_log_bin=0; $1"; }
 slave() { docker exec -i gs-replica-jeju mariadb -uroot -prootpw -e "SHOW SLAVE STATUS\G" \
   | grep -E " Slave_IO_Running| Slave_SQL_Running:| Last_SQL_Errno| Last_SQL_Error| Gtid_IO_Pos"; }
 step() { echo; echo "==================== $*"; }

@@ -1,0 +1,62 @@
+== 1. 상황 만들기
+Primary binlog=0-1-794  slave=0-2-791   우선순위 22490=4,25397=3
+서울    binlog=0-1-793  slave=0-1-793   우선순위 22490=4,25397=5
+제주    binlog=0-1-792  slave=0-1-792   우선순위 22490=5,25397=5
+!! Primary 강제 종료 (X=0-1-794 는 어느 Replica에도 전달되지 않음)
+== 2. 승격 대상 고르기 (Gtid_IO_Pos가 가장 앞선 Replica)
+  replica-seoul 0-1-793
+  replica-jeju 0-1-792
+== 3. 서울 승격, 제주를 서울에 연결
+제주: 서울 위치 0-1-793 까지 따라옴=예  우선순위 22490=4,25397=5
+    Slave_IO_Running: Yes
+    Slave_SQL_Running: Yes
+    Last_IO_Errno: 0
+    Last_IO_Error: 
+    Gtid_IO_Pos: 0-1-793
+== 4. 앱이 새 Primary(서울)에 쓰기
+gs_app 쓰기 성공
+전환 실행 시간(승격 시작 → 앱 쓰기 성공) 0.40초 / Primary 종료부터 0.53초 (감지 시간은 운영 정책에 따라 추가)
+잃은 트랜잭션: X (25397 우선순위 3) — 새 Primary 우선순위 22490=4,25397=5
+== 5. 옛 Primary 재기동
+재기동 직후 read_only = 0  ← 0이면 앱이 옛 주소로 계속 쓸 수 있음 (두 Primary)
+즉시 read_only = ON 으로 막음
+== 6. 옛 Primary를 서울의 Replica로 붙여 보기 (current_pos)
+    Slave_IO_Running: No
+    Slave_SQL_Running: Yes
+    Last_IO_Errno: 1236
+    Last_IO_Error: Got fatal error 1236 from master when reading data from binary log: 'Error: connecting slave requested to start from GTID 0-1-794, which is not in the master's binlog'
+    Gtid_IO_Pos: 0-1-794
+-- Primary에만 있던 트랜잭션 X 내용 (옛 Primary binlog)
+### UPDATE `groundstation`.`satellite`
+### WHERE
+###   @1=25397
+###   @2='TECHSAT 1B (GO-32)'
+###   @3='2026-12-08 08:18:58'
+###   @4=5
+### SET
+###   @1=25397
+###   @2='TECHSAT 1B (GO-32)'
+###   @3='2026-12-08 08:18:58'
+###   @4=3
+-- 검토 결과 유효한 변경으로 보고 새 Primary(서울)에 다시 적용
+-- 옛 Primary는 서울 덤프로 재구축 (X가 남은 binlog는 RESET MASTER로 버림)
+재구축 2.85초 ( 32M)
+    Slave_IO_Running: Yes
+    Slave_SQL_Running: Yes
+    Last_IO_Errno: 0
+    Last_IO_Error: 
+    Gtid_IO_Pos: 0-2-794
+세 노드 전 테이블 일치
+== 7. 계획된 전환: 대전을 다시 Primary로
+계획된 전환 0.63초 (쓰기 중단 → 복제 재연결 → 확인 쓰기 전파)
+    Slave_IO_Running: Yes
+    Slave_SQL_Running: Yes
+    Last_IO_Errno: 0
+    Last_IO_Error: 
+    Gtid_IO_Pos: 0-1-795
+    Slave_IO_Running: Yes
+    Slave_SQL_Running: Yes
+    Last_IO_Errno: 0
+    Last_IO_Error: 
+    Gtid_IO_Pos: 0-1-795
+결과: 일치

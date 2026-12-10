@@ -1,5 +1,7 @@
 # 지상국 3곳을 흉내 낸 MariaDB 노드 3대.
 # primary(대전)에만 쓰고, seoul·jeju replica는 읽기 전용으로 복제받는다.
+# Replica도 binlog + log-slave-updates를 켠다: Primary 장애 때 승격되면 남은 Replica가
+# 새 Primary의 binlog에서 이어 받아야 하기 때문이다 (scripts/failover_drill.sh, 작업기록 12/10 (5)).
 x-mariadb: &mariadb
   image: mariadb:11.4
   environment:
@@ -29,6 +31,9 @@ services:
       --server-id=2
       --relay-log=relay-bin
       --read-only=ON
+      --log-bin=mysql-bin
+      --binlog-format=ROW
+      --log-slave-updates=ON
     ports: ["3312:3306"]
     volumes: ["seoul-data:/var/lib/mysql"]
     depends_on: { primary: { condition: service_healthy } }
@@ -40,6 +45,9 @@ services:
       --server-id=3
       --relay-log=relay-bin
       --read-only=ON
+      --log-bin=mysql-bin
+      --binlog-format=ROW
+      --log-slave-updates=ON
     ports: ["3313:3306"]
     volumes: ["jeju-data:/var/lib/mysql"]
     depends_on: { primary: { condition: service_healthy } }

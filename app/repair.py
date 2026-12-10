@@ -9,7 +9,7 @@ check_consistency는 "어느 테이블이 다른가"까지만 알려 준다. 이
 복구 원칙:
   - Primary가 기준이다. Replica에만 있는 행은 지운다.
   - Replica 세션에서 FOREIGN_KEY_CHECKS=0: 같은 테이블 집합을 Primary와 같게 만드는 중이라
-    중간 상태의 참조 순서 때문에 실패하지 않게 한다. (Replica는 binlog를 쓰지 않는다)
+    중간 상태의 참조 순서 때문에 실패하지 않게 한다.
   - REPLACE 대신 INSERT ... ON DUPLICATE KEY UPDATE: REPLACE는 지우고 다시 넣어서
     이 행을 참조하는 자식 행(예: contact_schedule → pass)과 충돌할 수 있다.
   - 가상(생성) 컬럼은 비교·복구 대상에서 뺀다.
@@ -93,6 +93,11 @@ def main():
 
     pconn = connect("primary", **ROOT)
     rconn = connect(args.replica, **ROOT)
+    with rconn.cursor() as cur:
+        # Replica도 binlog를 쓰므로(승격 대비, 12/10 (5)) 복구 쓰기는 binlog에 남기지 않는다.
+        # 남기면 Primary에 없는 GTID가 Replica에 생겨, 이 Replica가 승격될 때 다른 노드가 엉뚱한 변경을 받는다.
+        # 트랜잭션 안에서는 바꿀 수 없으므로(오류 1694) 접속 직후 첫 문장으로 둔다.
+        cur.execute("SET SESSION sql_log_bin = 0")
     try:
         with pconn.cursor() as cur:
             if args.table:

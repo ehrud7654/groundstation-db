@@ -100,7 +100,9 @@ CREATE TABLE IF NOT EXISTS telemetry (
   temp_c      DECIMAL(5,1)      NOT NULL,
   rssi_dbm    DECIMAL(5,1)      NOT NULL,
   PRIMARY KEY (norad_id, station_id, ts_utc),
-  KEY ix_telemetry_ts (ts_utc)
+  KEY ix_telemetry_ts (ts_utc),
+  KEY ix_telemetry_pass (pass_id, ts_utc),        -- 005: 통과 하나의 텔레메트리
+  KEY ix_telemetry_sat_ts (norad_id, ts_utc)     -- 005: 위성별 최근 수신
 ) ENGINE=InnoDB
 PARTITION BY RANGE (TO_DAYS(ts_utc)) (
   PARTITION p20261208 VALUES LESS THAN (TO_DAYS('2026-12-09')),
@@ -120,7 +122,9 @@ CREATE TABLE IF NOT EXISTS telemetry_plain (
   temp_c      DECIMAL(5,1)      NOT NULL,
   rssi_dbm    DECIMAL(5,1)      NOT NULL,
   PRIMARY KEY (norad_id, station_id, ts_utc),
-  KEY ix_telemetry_plain_ts (ts_utc)
+  KEY ix_telemetry_plain_ts (ts_utc),
+  KEY ix_telemetry_plain_pass (pass_id, ts_utc),
+  KEY ix_telemetry_plain_sat_ts (norad_id, ts_utc)
 ) ENGINE=InnoDB;
 
 -- 가상 지상국 3곳 (도시 좌표만 사용)
